@@ -50,15 +50,16 @@ import {
   InterpreterMode as ModelfileIcon,
 } from "@mui/icons-material";
 import { serverUrl } from "../../src/pages/gpt";
+import { fetchJson } from "../utils/http";
+import ModelServiceAlert from "./ModelServiceAlert";
+import { getRequestFailureMessage } from "../utils/model-service";
+import type { ModelServiceIssue } from "../utils/model-service";
+import {
+  CHAT_MEMORY_MAX_PINNED_FACTS,
+  CHAT_MEMORY_SETTING_LIMITS,
+} from "../utils/chat-memory";
+import type { ChatMemorySettings } from "../utils/chat-memory";
 const ModelfileManager = React.lazy(() => import("./ModelfileManager"));
-
-type ChatMemorySettings = {
-  verbatimHistoryChats: number;
-  verbatimHistoryTokens: number;
-  summaryTokens: number;
-  summaryQueryTokens: number;
-  summaryReplyTokens: number;
-};
 
 type SessionMemoryControls = {
   pinnedFacts: string[];
@@ -76,41 +77,44 @@ const CHAT_MEMORY_FIELDS: Array<{
     label: "Verbatim history chats",
     description:
       "How many recent chat exchanges should remain fully verbatim before older context is summarized.",
-    serverMax: 8,
+    serverMax: CHAT_MEMORY_SETTING_LIMITS.verbatimHistoryChats,
   },
   {
     key: "verbatimHistoryTokens",
     label: "Verbatim history tokens",
     description:
       "Approximate token budget for the recent chat exchanges that stay verbatim in the prompt.",
-    serverMax: 3000,
+    serverMax: CHAT_MEMORY_SETTING_LIMITS.verbatimHistoryTokens,
   },
   {
     key: "summaryTokens",
     label: "Summary tokens",
     description:
       "Approximate token budget for the compact rolling summary of older conversation.",
-    serverMax: 1000,
+    serverMax: CHAT_MEMORY_SETTING_LIMITS.summaryTokens,
   },
   {
     key: "summaryQueryTokens",
     label: "Summary query tokens",
     description:
       "Approximate token cap for each older user message stored in the rolling summary.",
-    serverMax: 60,
+    serverMax: CHAT_MEMORY_SETTING_LIMITS.summaryQueryTokens,
   },
   {
     key: "summaryReplyTokens",
     label: "Summary reply tokens",
     description:
       "Approximate token cap for each older assistant reply stored in the rolling summary.",
-    serverMax: 90,
+    serverMax: CHAT_MEMORY_SETTING_LIMITS.summaryReplyTokens,
   },
 ];
 
 interface SidebarProps {
   models: string[];
   setModels: Dispatch<SetStateAction<string[]>>;
+  modelsLoading: boolean;
+  modelServiceIssue: ModelServiceIssue | null;
+  onRetryModels: () => void;
   selectedModel: string;
   temperature: number;
   stream: boolean;
@@ -120,7 +124,8 @@ interface SidebarProps {
   history: any[];
   setHistory: (history: any[]) => void;
   createNewHistoryItem: () => Promise<void>;
-  saveHistory: (session: any) => Promise<void>;
+  saveHistory: (session: any) => Promise<unknown>;
+  setRequestError: (message: string) => void;
   activeHistoryIndex: number;
   setActiveHistoryIndex: (index: number) => void;
   setUuids: (val: any) => void;
@@ -172,6 +177,9 @@ interface SidebarProps {
 const Sidebar: React.FC<SidebarProps> = ({
   models,
   setModels,
+  modelsLoading,
+  modelServiceIssue,
+  onRetryModels,
   loading,
   sending,
   selectedModel,
@@ -182,6 +190,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   setHistory,
   activeHistoryIndex,
   setActiveHistoryIndex,
+  setRequestError,
   setUuids,
   activeSessionUid,
   activeSessionMemoryControls,
@@ -215,6 +224,9 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [settingsOpen, setSettingsOpen] = React.useState<boolean>(false);
   const [settingsTab, setSettingsTab] = useState(0);
   const [modelfileManagerOpen, setModelfileManagerOpen] = useState(false);
+  const maxPinnedFactsReached =
+    activeSessionMemoryControls.pinnedFacts.length >=
+    CHAT_MEMORY_MAX_PINNED_FACTS;
 
   const handleClickTemp = (event: React.MouseEvent<HTMLElement>) => {
     setAnchorElTemp(event.currentTarget);
@@ -247,13 +259,9 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   const handleMenuClose = (
     event?: React.SyntheticEvent<HTMLElement, Event> | undefined,
-    reason?: string,
+    _reason?: string,
   ) => {
-    // eslint-disable-next-line @typescript-eslint/no-unused-expressions
-    event && event.stopPropagation();
-    if (reason && reason !== "backdropClick") {
-      return;
-    }
+    event?.stopPropagation();
     setAnchorEl(null);
   };
 
@@ -280,16 +288,12 @@ const Sidebar: React.FC<SidebarProps> = ({
       const sessionToDelete = history[renamingItemIndex];
 
       try {
-        const response = await fetch(
+        await fetchJson(
           `${serverUrl}/session/${sessionToDelete.uid}`,
           {
             method: "DELETE",
           },
         );
-
-        if (!response.ok) {
-          throw new Error(`HTTP error! status: ${response.status}`);
-        }
 
         const updatedHistory = history.filter(
           (_, i) => i !== renamingItemIndex,
@@ -315,6 +319,12 @@ const Sidebar: React.FC<SidebarProps> = ({
         });
       } catch (error) {
         console.error("Error deleting session:", error);
+        setRequestError(
+          getRequestFailureMessage(
+            error,
+            "Could not delete this session. Please retry.",
+          ),
+        );
       } finally {
         handleMenuClose();
       }
@@ -333,11 +343,16 @@ const Sidebar: React.FC<SidebarProps> = ({
 
       try {
         await saveHistory(updatedSession); // saveHistory handles the PUT request
-      } catch (error) {
-        console.error("Error renaming session:", error);
-      } finally {
         setRenameDialogOpen(false);
         setNewName("");
+      } catch (error) {
+        console.error("Error renaming session:", error);
+        setRequestError(
+          getRequestFailureMessage(
+            error,
+            "Could not rename this session. Please retry.",
+          ),
+        );
       }
     }
   };
@@ -372,7 +387,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       <Tooltip title="New Chat">
         <IconButton
           onClick={handleNewChat}
-          disabled={sending}
+          disabled={loading || sending}
           sx={{
             position: "absolute",
             // Align against dark mode switcher
@@ -431,6 +446,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                       aria-label="more"
                       aria-controls={`menu-${index}`}
                       aria-haspopup="true"
+                      disabled={sending}
                       onClick={(e) => handleMenuOpen(e, index)}
                     >
                       <MoreVert />
@@ -442,6 +458,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                     dense
                     disableGutters
                     divider
+                    disabled={sending}
                     selected={index === activeHistoryIndex}
                     onClick={() => handleListItemClick(index)}
                     sx={{
@@ -498,7 +515,6 @@ const Sidebar: React.FC<SidebarProps> = ({
                       anchorEl={anchorEl}
                       keepMounted
                       open={Boolean(anchorEl) && renamingItemIndex === index}
-                      //onClose={handleMenuClose}
                       onClose={
                         handleMenuClose as (
                           event: any,
@@ -506,14 +522,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                         ) => void
                       }
                     >
-                      <MenuItem onClick={handleRenameClick}>
+                      <MenuItem disabled={sending} onClick={handleRenameClick}>
                         <ListItemIcon>
                           <RenameIcon color="primary" />
                         </ListItemIcon>
                         Rename
                       </MenuItem>
                       <Divider />
-                      <MenuItem onClick={handleDeleteClick}>
+                      <MenuItem disabled={sending} onClick={handleDeleteClick}>
                         <ListItemIcon>
                           <DeleteIcon color="error" />
                         </ListItemIcon>
@@ -558,19 +574,27 @@ const Sidebar: React.FC<SidebarProps> = ({
               onClose={handleCloseTemp}
             >
               <Box sx={{ width: "430px" }}>
+                <ModelServiceAlert
+                  issue={modelServiceIssue}
+                  loading={modelsLoading}
+                  hasModels={size(models) > 0}
+                  onRetry={onRetryModels}
+                />
                 <MenuItem>
                   <FormControl
                     fullWidth
                     sx={{ mb: 1 }}
-                    disabled={loading || sending || !size(models)}
+                    disabled={
+                      loading || modelsLoading || sending || !size(models)
+                    }
                   >
                     <InputLabel>Model</InputLabel>
                     <Select
                       label="Model"
-                      value={loading ? "" : selectedModel}
+                      value={modelsLoading ? "" : selectedModel}
                       onChange={handleModelChange}
                     >
-                      {loading ? (
+                      {modelsLoading ? (
                         <MenuItem value="">
                           <em>Loading...</em>
                           <CircularProgress
@@ -861,8 +885,10 @@ const Sidebar: React.FC<SidebarProps> = ({
                             handleAddPinnedFact();
                           }
                         }}
-                        helperText={`Pinned facts: ${activeSessionMemoryControls.pinnedFacts.length}`}
-                        disabled={sending || sessionMemoryBusy}
+                        helperText={`Pinned facts: ${activeSessionMemoryControls.pinnedFacts.length}/${CHAT_MEMORY_MAX_PINNED_FACTS}${maxPinnedFactsReached ? ". Remove a fact before adding another." : ""}`}
+                        disabled={
+                          sending || sessionMemoryBusy || maxPinnedFactsReached
+                        }
                         sx={{
                           "& .MuiInputBase-input": {
                             py: 1,
@@ -892,6 +918,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                           disabled={
                             sending ||
                             sessionMemoryBusy ||
+                            maxPinnedFactsReached ||
                             !newPinnedFact.trim().length
                           }
                         >
@@ -1005,6 +1032,9 @@ const Sidebar: React.FC<SidebarProps> = ({
               selectedModel,
               temperature,
               stream,
+              modelsLoading,
+              modelServiceIssue,
+              onRetryModels,
               onSave: (response) => {
                 console.log("Modelfile saved:", response);
               },

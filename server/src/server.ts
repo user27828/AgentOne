@@ -407,6 +407,14 @@ const clampNumber = (
 ): number => Math.min(Math.max(value, minValue), maxValue);
 
 const toFiniteNumber = (value: unknown): number | null => {
+  if (
+    value === null ||
+    value === undefined ||
+    (typeof value === "string" && value.trim() === "")
+  ) {
+    return null;
+  }
+
   const numericValue = typeof value === "number" ? value : Number(value);
 
   return Number.isFinite(numericValue) ? numericValue : null;
@@ -2319,8 +2327,11 @@ app.get("/list-models", async (req, res) => {
     );
     res.json(models);
   } catch (error) {
-    console.error("Error listing models:", error);
-    res.status(500).json({ error: "Failed to list models" });
+    console.warn(
+      "Ollama model listing unavailable:",
+      error instanceof Error ? error.message : String(error),
+    );
+    res.status(503).json({ error: "Ollama service unavailable" });
   }
 });
 
@@ -2442,6 +2453,20 @@ app.post(
 
     try {
       const currentControls = parseSessionMemoryControls(session.jsonMeta);
+      const isAlreadyPinned = currentControls.pinnedFacts.some(
+        (existingFact) => existingFact.toLowerCase() === fact.toLowerCase(),
+      );
+
+      if (
+        !isAlreadyPinned &&
+        currentControls.pinnedFacts.length >= MAX_PINNED_FACTS
+      ) {
+        res.status(409).json({
+          error: `A session can have at most ${MAX_PINNED_FACTS} pinned facts`,
+        });
+        return;
+      }
+
       const nextControls = persistSessionMemoryControls(session, {
         ...currentControls,
         pinnedFacts: [...currentControls.pinnedFacts, fact],
@@ -2528,6 +2553,15 @@ app.post("/chat", async (req: Request, res: Response): Promise<void> => {
     return;
   }
 
+  const ollamaController = new AbortController();
+  const abortOllamaOnClientDisconnect = () => {
+    if (!res.writableEnded) {
+      ollamaController.abort();
+    }
+  };
+  let streamResponseStarted = false;
+  res.on("close", abortOllamaOnClientDisconnect);
+
   console.debug({
     userQuery: trimmedQuery,
     model: trimmedModel,
@@ -2584,6 +2618,7 @@ app.post("/chat", async (req: Request, res: Response): Promise<void> => {
         stream: stream || false,
         system: systemPrompt || undefined,
       }),
+      signal: ollamaController.signal,
     });
 
     if (!response.ok) {
@@ -2611,96 +2646,109 @@ app.post("/chat", async (req: Request, res: Response): Promise<void> => {
       });
 
       const streamResponse = async () => {
-        while (true) {
-          const { done, value } = await reader.read();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
 
-          if (done) {
-            const trailingLine = pendingLine.trim();
+            if (done) {
+              const trailingLine = pendingLine.trim();
 
-            if (trailingLine) {
-              try {
-                const trailingData = JSON.parse(trailingLine);
-                streamResult = trailingData || streamResult;
+              if (trailingLine) {
+                try {
+                  const trailingData = JSON.parse(trailingLine);
+                  streamResult = trailingData || streamResult;
 
-                const hasChoices = has(trailingData, [
-                  "choices",
-                  0,
-                  "delta",
-                  "content",
-                ]);
-                fullContent += hasChoices
-                  ? get(trailingData, ["choices", 0, "delta", "content"], "")
-                  : get(trailingData, "message.content", "");
-              } catch (error) {
-                console.error("Error parsing streamed JSON line:", error);
+                  const hasChoices = has(trailingData, [
+                    "choices",
+                    0,
+                    "delta",
+                    "content",
+                  ]);
+                  fullContent += hasChoices
+                    ? get(trailingData, ["choices", 0, "delta", "content"], "")
+                    : get(trailingData, "message.content", "");
+                } catch (error) {
+                  console.error("Error parsing streamed JSON line:", error);
+                }
               }
-            }
 
-            const initialSessionTitle = resolveInitialSessionTitle({
-              sessionUid: resolvedSessionUid,
-              query: trimmedQuery,
-              reply: fullContent,
-            });
-            const responseMetadata = buildChatResponseMetadata({
-              sessionUid: resolvedSessionUid,
-              chatUid: resolvedChatUid,
-              initialSessionTitle,
-            });
-
-            saveChatMessage({
-              request: {
-                ...req.body,
-                chatMemory: resolvedChatMemorySettings,
-                chatMemoryRuntime,
-                chatMemorySnapshot,
-                initialSessionTitle,
+              const initialSessionTitle = resolveInitialSessionTitle({
+                sessionUid: resolvedSessionUid,
                 query: trimmedQuery,
-                model: trimmedModel,
+                reply: fullContent,
+              });
+              const responseMetadata = buildChatResponseMetadata({
                 sessionUid: resolvedSessionUid,
                 chatUid: resolvedChatUid,
-              },
-              response: {
-                ...streamResult,
-                message: null,
-                choices: [
-                  { message: { content: fullContent, role: "assistant" } },
-                ],
-              },
-            });
+                initialSessionTitle,
+              });
 
-            const metadataChunk =
-              buildStreamChatResponseMetadataChunk(responseMetadata);
+              saveChatMessage({
+                request: {
+                  ...req.body,
+                  chatMemory: resolvedChatMemorySettings,
+                  chatMemoryRuntime,
+                  chatMemorySnapshot,
+                  initialSessionTitle,
+                  query: trimmedQuery,
+                  model: trimmedModel,
+                  sessionUid: resolvedSessionUid,
+                  chatUid: resolvedChatUid,
+                },
+                response: {
+                  ...streamResult,
+                  message: null,
+                  choices: [
+                    { message: { content: fullContent, role: "assistant" } },
+                  ],
+                },
+              });
 
-            if (metadataChunk) {
-              res.write(metadataChunk);
+              const metadataChunk =
+                buildStreamChatResponseMetadataChunk(responseMetadata);
+
+              if (metadataChunk) {
+                res.write(metadataChunk);
+              }
+
+              break;
             }
 
-            break;
+            const chunk = decoder.decode(value, { stream: true });
+            const lines = `${pendingLine}${chunk}`.split("\n");
+            pendingLine = lines.pop() || "";
+            const chunkData = lines
+              .filter((line) => line.trim() !== "")
+              .map((line) => JSON.parse(line));
+
+            streamResult = last(chunkData) || streamResult;
+
+            for (const data of chunkData) {
+              const hasChoices = has(data, ["choices", 0, "delta", "content"]);
+              fullContent += hasChoices
+                ? data.choices[0].delta.content
+                : data.message.content;
+            }
+
+            res.write(chunk);
           }
 
-          const chunk = decoder.decode(value, { stream: true });
-          const lines = `${pendingLine}${chunk}`.split("\n");
-          pendingLine = lines.pop() || "";
-          const chunkData = lines
-            .filter((line) => line.trim() !== "")
-            .map((line) => JSON.parse(line));
-
-          streamResult = last(chunkData) || streamResult;
-
-          for (const data of chunkData) {
-            const hasChoices = has(data, ["choices", 0, "delta", "content"]);
-            fullContent += hasChoices
-              ? data.choices[0].delta.content
-              : data.message.content;
+          res.end();
+        } catch (error) {
+          if (!ollamaController.signal.aborted) {
+            console.error("Error streaming chat response:", error);
+            ollamaController.abort();
+            if (!res.destroyed) {
+              res.destroy();
+            }
           }
-
-          res.write(chunk);
+        } finally {
+          res.off("close", abortOllamaOnClientDisconnect);
         }
-
-        res.end();
       };
 
-      streamResponse();
+      streamResponseStarted = true;
+      void streamResponse();
     } else {
       const result = await response.json();
       const { reply } = parseAssistantResponseMessage(result);
@@ -2739,12 +2787,18 @@ app.post("/chat", async (req: Request, res: Response): Promise<void> => {
       });
     }
   } catch (error) {
-    console.error("Error communicating with Ollama: ", error);
-    res.set({
-      "X-Session-Uid": resolvedSessionUid,
-      "X-Chat-Uid": resolvedChatUid,
-    });
-    res.status(500).json({ error: "Failed to get response from Ollama" });
+    if (!ollamaController.signal.aborted && !res.destroyed) {
+      console.error("Error communicating with Ollama: ", error);
+      res.set({
+        "X-Session-Uid": resolvedSessionUid,
+        "X-Chat-Uid": resolvedChatUid,
+      });
+      res.status(500).json({ error: "Failed to get response from Ollama" });
+    }
+  } finally {
+    if (!streamResponseStarted) {
+      res.off("close", abortOllamaOnClientDisconnect);
+    }
   }
 });
 

@@ -53,6 +53,7 @@ AgentOne is a Yarn workspace monorepo for a local Ollama companion application.
 - `train_model/`: optional FastAPI service used by `yarn train-server`.
 - `scripts/`: helper scripts. `scripts/killnode.sh` is intentionally broad and should not be run unless the user explicitly requests it.
 - Generated or runtime directories such as `client/dist/`, `server/dist/`, `.vite/`, and `.user-data/` are not primary source files.
+- Keep `graphify-out/.gitkeep` tracked so the directory persists; do not commit generated Graphify output.
 
 ## Package Management and Commands
 

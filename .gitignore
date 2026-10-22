@@ -1,6 +1,8 @@
 # Builds
 /dist/
+dist-ssr
 /build
+Thumbs.db
 /server/dist/
 /server/run/
 /client/dist/
@@ -23,8 +25,61 @@
 /uploads/
 
 # Python
-.venv/
-__pycache__/
+.git/
+Dockerfile*
+.env*
+*.log*
+coverage/
+*.pyc
+*.pyo
+.pytest_cache/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+eggs/
+*.egg-info/
+.eggs/
+wheels/
+share/python-wheels/
+.installed.cfg
+MANIFEST
+.ipynb_checkpoints
+*.ipynb
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pytype/
+
+# PY: Virtual Environment
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# testing
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+/coverage
+/uploads/
+
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
 
 # Misc
 .DS_Store
@@ -32,9 +87,48 @@ __pycache__/
 .env
 .env.*
 *.log*
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Graphify
+graphify-out/*
+!graphify-out/.gitkeep
+
+# Misc
+.DS_Store
+.Spotlight-V100
+.env
+.env.*
+*.log*
+*.tmp
+*.local
 tmp/
 temp/
+
+# VS Code settings (ignore workspace configs, keep non-sensitive files)
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
 
 /models/*
 .projects/*
 .user-data/*
+
+.playwright-mcp/*
+.github/plan/*
+
+.playwright-mcp/*
+.github/plan/*
+.data/*
+.data/log/
+.data/optimized/
+.data/uploads/
+.data/user-files/
+.data/tests/
+.data/tmp/
+server/.data/

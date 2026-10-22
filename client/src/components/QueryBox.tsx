@@ -12,6 +12,8 @@ import {
   Tooltip,
 } from "@mui/material";
 import { Cancel as CancelIcon, Send as SendIcon } from "@mui/icons-material";
+import ModelServiceAlert from "./ModelServiceAlert";
+import { ModelServiceIssue } from "../utils/model-service";
 
 interface QueryBoxProps {
   query: string;
@@ -22,6 +24,9 @@ interface QueryBoxProps {
   handleSend: (event: React.SyntheticEvent) => void | Promise<void>;
   handleCancel: () => void;
   models: string[];
+  modelsLoading: boolean;
+  modelServiceIssue: ModelServiceIssue | null;
+  onRetryModels: () => void;
   selectedModel: string;
   stream: boolean;
   handleStreamChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
@@ -49,6 +54,9 @@ const QueryBox: React.FC<QueryBoxProps> = ({
   handleSend,
   handleCancel,
   models,
+  modelsLoading,
+  modelServiceIssue,
+  onRetryModels,
   loading,
   sending,
 }) => {
@@ -57,10 +65,17 @@ const QueryBox: React.FC<QueryBoxProps> = ({
    * @param {object} event
    */
   const handleKeyPress = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      handleSend(event); // Prevent the default "Enter" behavior to avoid newline in TextField
+    if (
+      event.key !== "Enter" ||
+      event.shiftKey ||
+      event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229
+    ) {
+      return;
     }
+
+    event.preventDefault();
+    handleSend(event); // Prevent the default "Enter" behavior to avoid newline in TextField
   };
 
   return (
@@ -72,58 +87,54 @@ const QueryBox: React.FC<QueryBoxProps> = ({
         }}
       >
         <form onSubmit={(e) => e.preventDefault()}>
-          <Tooltip
-            title={
-              !size(models) ? "Loading models... or no models available" : null
-            }
-          >
-            <TextField
-              multiline
-              maxRows={5}
-              value={query}
-              onChange={handleQuery}
-              onKeyDown={handleKeyPress}
-              placeholder={
-                !sending ? "Enter a query" : "(Waiting for response...)"
-              }
-              fullWidth
-              disabled={loading || sending || !size(models)}
-              slotProps={{
-                input: {
-                  endAdornment: (
-                    <InputAdornment position="end">
-                      <Tooltip title="Send query.  Press enter or click this button to send. Shift+Enter for newlines.">
-                        <IconButton
-                          component="label"
-                          role={undefined}
-                          onClick={handleSend}
-                          disabled={sending || !size(models)}
-                        >
-                          <SendIcon
-                            color={
-                              sending || !size(models) ? "inherit" : "primary"
-                            }
-                          />
-                        </IconButton>
-                      </Tooltip>
-                      &nbsp;&nbsp;
-                      <Tooltip title="Cancel processing query">
-                        <IconButton
-                          component="label"
-                          role={undefined}
-                          onClick={handleCancel}
-                          disabled={!sending}
-                        >
-                          <CancelIcon color={sending ? "error" : "inherit"} />
-                        </IconButton>
-                      </Tooltip>
-                    </InputAdornment>
-                  ),
-                },
-              }}
-              inputRef={queryFieldRef as any}
-            />
-          </Tooltip>
+          <TextField
+            multiline
+            maxRows={5}
+            value={query}
+            onChange={handleQuery}
+            onKeyDown={handleKeyPress}
+            placeholder={!sending ? "Enter a query" : "(Waiting for response...)"}
+            fullWidth
+            disabled={loading || sending || !size(models)}
+            slotProps={{
+              input: {
+                endAdornment: (
+                  <InputAdornment position="end">
+                    <Tooltip title="Send query.  Press enter or click this button to send. Shift+Enter for newlines.">
+                      <IconButton
+                        component="label"
+                        role={undefined}
+                        onClick={handleSend}
+                        disabled={loading || sending || !size(models)}
+                      >
+                        <SendIcon
+                          color={sending || !size(models) ? "inherit" : "primary"}
+                        />
+                      </IconButton>
+                    </Tooltip>
+                    &nbsp;&nbsp;
+                    <Tooltip title="Cancel processing query">
+                      <IconButton
+                        component="label"
+                        role={undefined}
+                        onClick={handleCancel}
+                        disabled={!sending}
+                      >
+                        <CancelIcon color={sending ? "error" : "inherit"} />
+                      </IconButton>
+                    </Tooltip>
+                  </InputAdornment>
+                ),
+              },
+            }}
+            inputRef={queryFieldRef as any}
+          />
+          <ModelServiceAlert
+            hasModels={Boolean(size(models))}
+            issue={modelServiceIssue}
+            loading={modelsLoading}
+            onRetry={onRetryModels}
+          />
         </form>
       </CardContent>
     </Card>

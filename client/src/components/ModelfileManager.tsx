@@ -3,6 +3,7 @@
  */
 import React, { useState, useEffect, Dispatch, SetStateAction } from "react";
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -30,12 +31,20 @@ import {
 import { size } from "lodash";
 import { serverUrl } from "../../src/pages/gpt";
 import { apiListModels } from "../../src/pages/gpt";
+import ModelServiceAlert from "./ModelServiceAlert";
+import {
+  getRequestFailureMessage,
+  type ModelServiceIssue,
+} from "../utils/model-service";
 
 interface ModelfileManagerProps {
   open: boolean;
   onClose: () => void;
   models: string[];
   setModels: Dispatch<SetStateAction<string[]>>;
+  modelsLoading: boolean;
+  modelServiceIssue: ModelServiceIssue | null;
+  onRetryModels: () => void;
   selectedModel: string;
   onSave?: (modelfile: any) => void;
   onDelete?: (modelfileId: string) => void;
@@ -64,6 +73,9 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
   onClose,
   models,
   setModels,
+  modelsLoading,
+  modelServiceIssue,
+  onRetryModels,
   selectedModel,
   onSave,
   onDelete,
@@ -82,6 +94,7 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
   const [modelfileContent, setModelfileContent] = useState("");
   const [modelfileStreamContent, setModelfileStreamContent] = useState("");
   const [savingModelfile, setSavingModelfile] = useState(false);
+  const [managerError, setManagerError] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<{
     modelfileName?: string;
   }>({});
@@ -94,6 +107,7 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
       setModelfileContent("");
       setModelfileStreamContent("");
       setSavingModelfile(false);
+      setManagerError(null);
       setBaseModels(models);
       // eslint-disable-next-line @typescript-eslint/no-unused-expressions
       models && loadCustomModels();
@@ -117,7 +131,8 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
    * Get custom model list from endpoint.  Creates and populates values for
    *  setCustomModels() and setBaseModels()
    */
-  const loadCustomModels = async () => {
+  async function loadCustomModels() {
+    setManagerError(null);
     try {
       const response = await fetch(`${serverUrl}/modelfile/list-custom`);
       if (!response.ok) {
@@ -138,8 +153,14 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
       }
     } catch (error) {
       console.error("Error loading custom models:", error);
+      setManagerError(
+        getRequestFailureMessage(
+          error,
+          "Could not load saved Modelfiles. Check the AgentOne API server and retry.",
+        ),
+      );
     }
-  };
+  }
 
   /**
    * Load a modelfile by it's UID or name
@@ -147,7 +168,8 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
    *  a UID and name, whereas base models only name names because their data is
    *  not stored in SQLite
    */
-  const loadModelfile = async (uidOrName: string) => {
+  async function loadModelfile(uidOrName: string) {
+    setManagerError(null);
     try {
       const response = await fetch(`${serverUrl}/modelfile/${uidOrName}`);
       if (!response.ok) {
@@ -161,14 +183,21 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
       setModelfileContent(row.content);
     } catch (error) {
       console.error("Error loading modelfile:", error);
+      setManagerError(
+        getRequestFailureMessage(
+          error,
+          "Could not load this Modelfile. Check the AgentOne and Ollama servers, then retry.",
+        ),
+      );
     }
-  };
+  }
 
   /**
    * Get a template string from the server, and replace some strings
    * @param {string} model - Base model to return a template for
    */
-  const loadModelfileTemplate = async (model: string) => {
+  async function loadModelfileTemplate(model: string) {
+    setManagerError(null);
     try {
       const response = await fetch(`${serverUrl}/modelfile/template/${model}`, {
         method: "POST",
@@ -184,8 +213,14 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
       setModelfileContent(data.template);
     } catch (error) {
       console.error("Error fetching template:", error);
+      setManagerError(
+        getRequestFailureMessage(
+          error,
+          "Could not load the Modelfile template. Check the AgentOne API server and retry.",
+        ),
+      );
     }
-  };
+  }
 
   /**
    * onChange handler for the model dropdown list.  Assigns selectedModelLocal,
@@ -219,11 +254,13 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
       return; // Errors are present
     }
     setSavingModelfile(true);
+    setManagerError(null);
     setModelfileStreamContent("");
     const isCustomModel = !baseModels.includes(selectedModelLocal);
     const method = selectedModelfile && isCustomModel ? "PUT" : "POST";
     const uid = selectedModelfile?.uid;
     const url = `${serverUrl}/modelfile/${uid ? uid : "create"}`;
+    let savedSuccessfully = false;
 
     console.log("handleSaveModelfile()", { selectedModelLocal, modelfileName });
     try {
@@ -244,6 +281,7 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
       }
 
       const savedModelfile = await response.json();
+      savedSuccessfully = true;
       // eslint-disable-next-line @typescript-eslint/no-unused-expressions
       onSave && onSave(savedModelfile); // Callback
 
@@ -297,17 +335,27 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
       }
     } catch (error: any) {
       console.error("Error saving modelfile:", error);
-      setModelfileStreamContent("Error: " + error.message);
+      setManagerError(
+        getRequestFailureMessage(
+          error,
+          "Could not create the model. Check the Ollama server and retry.",
+        ),
+      );
+      setModelfileStreamContent("");
     } finally {
       setSavingModelfile(false);
       const _fetchModels = async () => {
-        const availableModels = await apiListModels();
-        setModels(availableModels); // Update parent model list
+        const modelListResult = await apiListModels();
+        if (modelListResult.issue === null) {
+          setModels(modelListResult.models); // Update parent model list
+        }
       };
       _fetchModels();
     }
-    // eslint-disable-next-line @typescript-eslint/no-unused-expressions
-    onModelCreateUpdate && onModelCreateUpdate(selectedModelLocal);
+    if (savedSuccessfully) {
+      // eslint-disable-next-line @typescript-eslint/no-unused-expressions
+      onModelCreateUpdate && onModelCreateUpdate(selectedModelLocal);
+    }
   };
 
   /**
@@ -321,6 +369,8 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
       return;
     }
 
+    setManagerError(null);
+    let deletedSuccessfully = false;
     try {
       const response = await fetch(
         `${serverUrl}/modelfile/${selectedModelfile.uid}`,
@@ -332,16 +382,28 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
         },
       );
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+        const errorData = await response.json();
+        throw new Error(
+          `${response.status} - ${JSON.stringify(errorData)}`,
+        );
       }
 
+      deletedSuccessfully = true;
       // eslint-disable-next-line @typescript-eslint/no-unused-expressions
       onDelete && onDelete(selectedModelfile.uid); // Callback
     } catch (error) {
       console.error("Error deleting modelfile:", error);
+      setManagerError(
+        getRequestFailureMessage(
+          error,
+          "Could not delete the model. Check the Ollama server and retry.",
+        ),
+      );
     } finally {
-      setModelfileDialogOpen(false);
-      onClose();
+      if (deletedSuccessfully) {
+        setModelfileDialogOpen(false);
+        onClose();
+      }
     }
   };
 
@@ -368,6 +430,21 @@ const ModelfileManager: React.FC<ModelfileManagerProps> = ({
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="xl">
       <DialogTitle>Manage Modelfiles</DialogTitle>
       <DialogContent>
+        <ModelServiceAlert
+          issue={modelServiceIssue}
+          loading={modelsLoading}
+          hasModels={models.length > 0}
+          onRetry={onRetryModels}
+        />
+        {managerError && (
+          <Alert
+            onClose={() => setManagerError(null)}
+            severity="error"
+            sx={{ mb: 1 }}
+          >
+            {managerError}
+          </Alert>
+        )}
         {/* Model Selection */}
         <FormControl
           fullWidth

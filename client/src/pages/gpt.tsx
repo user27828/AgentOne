@@ -5,7 +5,6 @@
 import React, {
   useState,
   useCallback,
-  useDeferredValue,
   useEffect,
   useRef,
   startTransition,
@@ -29,8 +28,10 @@ import {
   Menu,
   MenuItem,
   SelectChangeEvent,
+  Snackbar,
   Stack,
   Tooltip,
+  Alert,
 } from "@mui/material";
 import {
   ChevronRight,
@@ -47,7 +48,19 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import Sidebar from "../components/Sidebar";
 import QueryBox from "../components/QueryBox";
-import { fetchJson } from "../utils/http";
+import { fetchJson, isHttpError } from "../utils/http";
+import {
+  clampChatMemorySetting,
+  DEFAULT_CHAT_MEMORY_SETTINGS,
+  resolveChatMemorySettings,
+} from "../utils/chat-memory";
+import type { ChatMemorySettings } from "../utils/chat-memory";
+import {
+  getModelServiceIssueMessage,
+  getRequestFailureMessage,
+  ModelListResult,
+  ModelServiceIssue,
+} from "../utils/model-service";
 import "../App.css";
 //import ProjectFileManager from "../components/ProjectFileManager";
 
@@ -83,16 +96,23 @@ const sxGptItemText = {
   borderRadius: "5px",
 };
 
+const CHAT_MEMORY_DIAGNOSTICS_DEBOUNCE_MS = 250;
+
 /**
  * Fetch a list of available models from the LLM server
- * @returns {array} - List of models and their properties
+ * @returns {array|null} - Models, or null when Ollama is unavailable
  */
-export const apiListModels = async () => {
+export const apiListModels = async (): Promise<ModelListResult> => {
   try {
-    return await fetchJson<string[]>(`${serverUrl}/list-models`);
+    return {
+      models: await fetchJson<string[]>(`${serverUrl}/list-models`),
+      issue: null,
+    };
   } catch (error) {
-    console.error("Error listing models:", error);
-    return [];
+    const issue: ModelServiceIssue =
+      isHttpError(error) && error.status === 503 ? "ollama" : "api";
+    console.warn(getModelServiceIssueMessage(issue));
+    return { models: null, issue };
   }
 };
 
@@ -219,14 +239,6 @@ type SendQueryResult = {
   payload?: any;
 };
 
-type ChatMemorySettings = {
-  verbatimHistoryChats: number;
-  verbatimHistoryTokens: number;
-  summaryTokens: number;
-  summaryQueryTokens: number;
-  summaryReplyTokens: number;
-};
-
 type SessionMemoryControls = {
   pinnedFacts: string[];
   forgottenChatUids: string[];
@@ -297,97 +309,6 @@ type ChatMemoryDiagnostics = {
   recentChats: ChatMemoryDiagnosticChat[];
   visibleSummaryEntries: ChatMemoryDiagnosticSummaryEntry[];
   retrievedChats: ChatMemoryRetrievedChat[];
-};
-
-type LegacyChatMemorySettings = {
-  verbatimHistoryChars?: unknown;
-  summaryChars?: unknown;
-  summaryQueryChars?: unknown;
-  summaryReplyChars?: unknown;
-};
-
-const DEFAULT_CHAT_MEMORY_SETTINGS: ChatMemorySettings = {
-  verbatimHistoryChats: 8,
-  verbatimHistoryTokens: 3000,
-  summaryTokens: 1000,
-  summaryQueryTokens: 60,
-  summaryReplyTokens: 90,
-};
-
-const LEGACY_CHARS_PER_TOKEN = 4;
-
-const resolveNonNegativeInteger = (
-  value: unknown,
-  fallback: number,
-): number => {
-  const parsedValue = typeof value === "number" ? value : Number(value);
-
-  if (!Number.isFinite(parsedValue)) {
-    return fallback;
-  }
-
-  return Math.max(0, Math.floor(parsedValue));
-};
-
-const resolveTokenBudget = (
-  tokenValue: unknown,
-  legacyCharValue: unknown,
-  fallback: number,
-): number => {
-  const parsedTokenValue =
-    typeof tokenValue === "number" ? tokenValue : Number(tokenValue);
-
-  if (Number.isFinite(parsedTokenValue)) {
-    return Math.max(0, Math.floor(parsedTokenValue));
-  }
-
-  const parsedLegacyChars =
-    typeof legacyCharValue === "number"
-      ? legacyCharValue
-      : Number(legacyCharValue);
-
-  if (Number.isFinite(parsedLegacyChars)) {
-    return Math.max(0, Math.floor(parsedLegacyChars / LEGACY_CHARS_PER_TOKEN));
-  }
-
-  return fallback;
-};
-
-const resolveChatMemorySettings = (value: unknown): ChatMemorySettings => {
-  const settings =
-    value && typeof value === "object"
-      ? (value as Partial<Record<keyof ChatMemorySettings, unknown>> as Partial<
-          Record<keyof ChatMemorySettings, unknown>
-        > &
-          LegacyChatMemorySettings)
-      : {};
-
-  return {
-    verbatimHistoryChats: resolveNonNegativeInteger(
-      settings.verbatimHistoryChats,
-      DEFAULT_CHAT_MEMORY_SETTINGS.verbatimHistoryChats,
-    ),
-    verbatimHistoryTokens: resolveTokenBudget(
-      settings.verbatimHistoryTokens,
-      settings.verbatimHistoryChars,
-      DEFAULT_CHAT_MEMORY_SETTINGS.verbatimHistoryTokens,
-    ),
-    summaryTokens: resolveTokenBudget(
-      settings.summaryTokens,
-      settings.summaryChars,
-      DEFAULT_CHAT_MEMORY_SETTINGS.summaryTokens,
-    ),
-    summaryQueryTokens: resolveTokenBudget(
-      settings.summaryQueryTokens,
-      settings.summaryQueryChars,
-      DEFAULT_CHAT_MEMORY_SETTINGS.summaryQueryTokens,
-    ),
-    summaryReplyTokens: resolveTokenBudget(
-      settings.summaryReplyTokens,
-      settings.summaryReplyChars,
-      DEFAULT_CHAT_MEMORY_SETTINGS.summaryReplyTokens,
-    ),
-  };
 };
 
 const DRAFT_SESSION_KEY = "__draft__";
@@ -585,14 +506,29 @@ const Gpt = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [result, setResult] = useState<any>({});
   const [models, setModels] = useState<string[]>([]);
+  const [modelsLoading, setModelsLoading] = useState<boolean>(true);
+  const [modelServiceIssue, setModelServiceIssue] =
+    useState<ModelServiceIssue | null>(null);
+  const [requestError, setRequestError] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [temperature, setTemperature] = useState<number>(0.7);
   const [stream, setStream] = useState<boolean>(true);
   const [streamContent, setStreamContent] = useState<any>([]);
   const [streamContentString, setStreamContentString] = useState<string>("");
+  const [pendingChatPreview, setPendingChatPreview] = useState<{
+    uid: string;
+    sessionKey: string;
+  } | null>(null);
   const [history, setHistory] = useState<SessionRecord[]>([]);
   const [activeHistoryIndex, setActiveHistoryIndex] = useState<number>(-1); // Track currently active history
   const [sessionChats, setSessionChats] = useState<ChatRecord[]>([]); // State for chats of the active session
+  const [sessionChatsError, setSessionChatsError] = useState<string | null>(
+    null,
+  );
+  const [sessionChatsLoading, setSessionChatsLoading] = useState(false);
+  const [sessionChatsRetryCount, setSessionChatsRetryCount] = useState(0);
+  const [sessionHistorySyncError, setSessionHistorySyncError] =
+    useState(false);
   const [chatMemorySettings, setChatMemorySettings] =
     useState<ChatMemorySettings>(DEFAULT_CHAT_MEMORY_SETTINGS);
   const [chatMemoryDiagnostics, setChatMemoryDiagnostics] =
@@ -627,18 +563,50 @@ const Gpt = () => {
   const streamFlushFrameRef = useRef<number | null>(null);
   const shouldRefocusQueryRef = useRef<boolean>(false);
   const pendingSessionScrollUidRef = useRef<string | null>(null);
-  const pendingChatUidRef = useRef<string | null>(null);
-  const pendingChatSessionKeyRef = useRef<string | null>(null);
   const streamingEndRef = useRef<null | HTMLDivElement>(null);
   const chatListRef = useRef<HTMLUListElement>(null);
 
+  const refreshModels = async () => {
+    setModelsLoading(true);
+
+    try {
+      const modelListResult = await apiListModels();
+
+      if (modelListResult.issue) {
+        setModelServiceIssue(modelListResult.issue);
+        return;
+      }
+
+      const availableModels = modelListResult.models;
+      setModelServiceIssue(null);
+      setModels(availableModels);
+      setSelectedModel((currentModel) => {
+        if (currentModel && availableModels.includes(currentModel)) {
+          return currentModel;
+        }
+
+        const preferredModel = cookies.settings?.model;
+        return preferredModel && availableModels.includes(preferredModel)
+          ? preferredModel
+          : availableModels[0] || "";
+      });
+    } finally {
+      setModelsLoading(false);
+    }
+  };
+
   const { handleCopy, isShowingSuccess } = useCopyHandler();
-  const deferredDebugQuery = useDeferredValue(query);
   const activeSession =
     activeHistoryIndex >= 0 && has(history, [activeHistoryIndex])
       ? history[activeHistoryIndex]
       : undefined;
   const activeSessionUid = activeSession?.uid || "";
+  const activeSessionUidRef = useRef(activeSessionUid);
+  const activeHistoryIndexRef = useRef(activeHistoryIndex);
+  useEffect(() => {
+    activeSessionUidRef.current = activeSessionUid;
+    activeHistoryIndexRef.current = activeHistoryIndex;
+  }, [activeHistoryIndex, activeSessionUid]);
   const activeSessionMemoryControls = parseSessionMemoryControls(
     activeSession?.jsonMeta,
   );
@@ -666,8 +634,7 @@ const Gpt = () => {
   };
 
   const clearPendingChatPreview = () => {
-    pendingChatUidRef.current = null;
-    pendingChatSessionKeyRef.current = null;
+    setPendingChatPreview(null);
   };
 
   useEffect(() => {
@@ -679,22 +646,15 @@ const Gpt = () => {
     };
   }, []);
 
-  /**
-   * Load stored history from localStorage
-   * @returns {JSON} - History list
-   */
-  const loadHistory = async () => {
-    try {
-      const response = await fetch(`${serverUrl}/session/list`);
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-      const sessions = await response.json();
-      return sessions || [];
-    } catch (error) {
-      console.error("Error loading sessions (history):", error);
-      return [];
+  /** Load stored session history from the server. */
+  const loadHistory = async (): Promise<SessionRecord[]> => {
+    const sessions = await fetchJson<unknown>(`${serverUrl}/session/list`);
+
+    if (!Array.isArray(sessions)) {
+      throw new Error("The server returned an invalid chat history response.");
     }
+
+    return sessions as SessionRecord[];
   };
 
   /**
@@ -704,44 +664,34 @@ const Gpt = () => {
   const saveHistory = async (
     session: Partial<SessionRecord> & { uid?: string },
   ) => {
-    try {
-      const method = session.uid ? "PUT" : "POST";
-      const url = session.uid
-        ? `${serverUrl}/session/${session.uid}`
-        : `${serverUrl}/session`;
+    const method = session.uid ? "PUT" : "POST";
+    const url = session.uid
+      ? `${serverUrl}/session/${session.uid}`
+      : `${serverUrl}/session`;
 
-      const response = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(session),
+    const savedSession = await fetchJson<SessionRecord>(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(session),
+    });
+
+    if (method === "POST") {
+      setHistory((prevHistory) => {
+        const nextHistory = [...prevHistory, savedSession];
+        setActiveHistoryIndex(nextHistory.length - 1);
+        return nextHistory;
       });
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      const savedSession = await response.json();
-
-      if (method === "POST") {
-        setHistory((prevHistory) => {
-          const nextHistory = [...prevHistory, savedSession];
-          setActiveHistoryIndex(nextHistory.length - 1);
-          return nextHistory;
-        });
-        setSessionChats([]);
-        setUuids((prevUuids) => ({ ...prevUuids, [savedSession.uid]: [] }));
-      } else {
-        setHistory((prevHistory) =>
-          prevHistory.map((s) =>
-            s.uid === session.uid ? { ...s, ...savedSession } : s,
-          ),
-        );
-      }
-
-      return savedSession;
-    } catch (error) {
-      console.error("Error saving session (history):", error);
+      setSessionChats([]);
+      setUuids((prevUuids) => ({ ...prevUuids, [savedSession.uid]: [] }));
+    } else {
+      setHistory((prevHistory) =>
+        prevHistory.map((s) =>
+          s.uid === session.uid ? { ...s, ...savedSession } : s,
+        ),
+      );
     }
+
+    return savedSession;
   };
 
   const createNewHistoryItem = async (modelOverride?: string) => {
@@ -763,28 +713,23 @@ const Gpt = () => {
     }));
   };
 
-  const loadChatsForSession = async (sessionUid: string) => {
-    try {
-      const response = await fetch(`${serverUrl}/session/${sessionUid}`);
+  const loadChatsForSession = useCallback(async (sessionUid: string) => {
+    const response = await fetchJson<{ chats?: unknown }>(
+      `${serverUrl}/session/${sessionUid}`,
+    );
 
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      const { chats } = await response.json();
-      const loadedChats = chats || [];
-
-      setUuids((prevUuids) => ({
-        ...prevUuids,
-        [sessionUid]: loadedChats.map((chat: ChatRecord) => chat.uid),
-      }));
-
-      return loadedChats;
-    } catch (error) {
-      console.error(`Error loading chats for session ${sessionUid}:`, error);
-      return [];
+    if (!Array.isArray(response.chats)) {
+      throw new Error("The server returned an invalid chat history response.");
     }
-  };
+
+    const loadedChats = response.chats as ChatRecord[];
+    setUuids((prevUuids) => ({
+      ...prevUuids,
+      [sessionUid]: loadedChats.map((chat) => chat.uid),
+    }));
+
+    return loadedChats;
+  }, []);
 
   /**
    * Handle user chat query from QueryBox
@@ -803,7 +748,12 @@ const Gpt = () => {
     async (event: React.SyntheticEvent) => {
       event.preventDefault();
 
-      if (sending) {
+      if (
+        sending ||
+        sessionChatsLoading ||
+        sessionChatsError ||
+        sessionHistorySyncError
+      ) {
         return;
       }
 
@@ -834,7 +784,42 @@ const Gpt = () => {
         );
 
         if (sendResult.ok) {
-          const refreshedHistory = await loadHistory();
+          setQuery("");
+
+          let refreshedHistory: SessionRecord[];
+          try {
+            refreshedHistory = await loadHistory();
+            if (
+              !refreshedHistory.some(
+                (session) => session.uid === sendResult.sessionUid,
+              )
+            ) {
+              throw new Error(
+                "The updated chat session was missing from the history response.",
+              );
+            }
+          } catch (error) {
+            console.error("Error refreshing chat history after sending:", error);
+            if (!activeSession?.uid) {
+              setSessionHistorySyncError(true);
+            }
+            const contextMessage = activeSession?.uid
+              ? "Your reply was received, but the session list could not be refreshed."
+              : "Your reply was received, but the new session could not be added to history.";
+            const retryMessage = activeSession?.uid
+              ? "Reload the page to sync it."
+              : "Reload the page before continuing.";
+            const failureMessage = getRequestFailureMessage(
+              error,
+              "The chat history request failed.",
+            );
+            setRequestError(
+              `${contextMessage} ${failureMessage} ${retryMessage}`,
+            );
+            return;
+          }
+
+          setSessionHistorySyncError(false);
           const nextIndex = refreshedHistory.findIndex(
             (session: SessionRecord) => session.uid === sendResult.sessionUid,
           );
@@ -862,7 +847,6 @@ const Gpt = () => {
               [DRAFT_SESSION_KEY]: [],
             };
           });
-          setQuery("");
         }
       } finally {
         setSending(false);
@@ -874,6 +858,9 @@ const Gpt = () => {
       query,
       selectedModel,
       sending,
+      sessionChatsError,
+      sessionChatsLoading,
+      sessionHistorySyncError,
       chatMemorySettings,
       stream,
       temperature,
@@ -977,8 +964,7 @@ const Gpt = () => {
     };
 
     try {
-      pendingChatUidRef.current = newChatUid;
-      pendingChatSessionKeyRef.current = sessionKey;
+      setPendingChatPreview({ uid: newChatUid, sessionKey });
 
       setUuids((prev) => ({
         ...prev,
@@ -1184,6 +1170,9 @@ const Gpt = () => {
       setResult({
         content: `Request failure`,
       });
+      setRequestError(
+        getRequestFailureMessage(error, "The chat request failed. Please retry."),
+      );
       console.error("Error sending chat query:", error);
 
       return {
@@ -1201,6 +1190,8 @@ const Gpt = () => {
    */
   const handleDeleteHistoryMessage = async (uid: string) => {
     console.log({ uid });
+    let chatDeleted = false;
+
     try {
       const currentSession = history[activeHistoryIndex];
 
@@ -1220,6 +1211,8 @@ const Gpt = () => {
       if (!response.ok) {
         throw new Error(`HTTP error: ${response.status}`);
       }
+
+      chatDeleted = true;
 
       // Update the history state after successful deletion
       setSessionChats((prevChats) =>
@@ -1242,6 +1235,17 @@ const Gpt = () => {
       }
     } catch (error) {
       console.error("Error deleting chat message:", error);
+      const message = getRequestFailureMessage(
+        error,
+        chatDeleted
+          ? "Reload the page to see the latest session history."
+          : "Could not delete this chat. Please retry.",
+      );
+      setRequestError(
+        chatDeleted
+          ? `Chat deleted, but session history could not be refreshed: ${message}`
+          : message,
+      );
     }
   };
 
@@ -1252,7 +1256,6 @@ const Gpt = () => {
     if (controllerRef.current) {
       controllerRef.current.abort();
       clearPendingChatPreview();
-      setSending(false);
     }
   }, []);
 
@@ -1303,7 +1306,7 @@ const Gpt = () => {
 
       const nextSettings = {
         ...chatMemorySettings,
-        [key]: Math.max(0, Math.floor(value)),
+        [key]: clampChatMemorySetting(key, value),
       };
 
       setChatMemorySettings(nextSettings);
@@ -1316,25 +1319,53 @@ const Gpt = () => {
   );
 
   const refreshSessionState = useCallback(
-    async (sessionUid: string) => {
-      const refreshedHistory = await loadHistory();
-      const nextIndex = refreshedHistory.findIndex(
-        (session: SessionRecord) => session.uid === sessionUid,
+    async () => {
+      const refreshedHistory = await fetchJson<SessionRecord[]>(
+        `${serverUrl}/session/list`,
       );
-      const fallbackIndex = refreshedHistory.length
-        ? Math.min(activeHistoryIndex, refreshedHistory.length - 1)
+      const currentSessionUid = activeSessionUidRef.current;
+      const currentIndex = currentSessionUid
+        ? refreshedHistory.findIndex(
+            (session: SessionRecord) => session.uid === currentSessionUid,
+          )
         : -1;
 
       setHistory(refreshedHistory);
-      setActiveHistoryIndex(nextIndex >= 0 ? nextIndex : fallbackIndex);
-
-      if (nextIndex < 0 && fallbackIndex < 0) {
-        setSessionChats([]);
+      if (currentSessionUid) {
+        setActiveHistoryIndex(
+          currentIndex >= 0
+            ? currentIndex
+            : refreshedHistory.length
+              ? Math.min(
+                  activeHistoryIndexRef.current,
+                  refreshedHistory.length - 1,
+                )
+              : -1,
+        );
+        if (currentIndex < 0 && refreshedHistory.length === 0) {
+          setSessionChats([]);
+        }
+      } else if (activeHistoryIndexRef.current >= 0) {
+        setActiveHistoryIndex(-1);
       }
 
       setChatMemoryRevision((prev) => prev + 1);
     },
-    [activeHistoryIndex],
+    [],
+  );
+
+  const refreshAfterMemoryAction = useCallback(
+    async () => {
+      try {
+        await refreshSessionState();
+      } catch (error) {
+        console.error("Error refreshing session after memory action:", error);
+        setRequestError(
+          "The memory change was saved, but the session view could not be refreshed. Reload the chat to see the latest state.",
+        );
+      }
+    },
+    [refreshSessionState],
   );
 
   const handleRebuildSessionMemory = useCallback(async () => {
@@ -1346,13 +1377,19 @@ const Gpt = () => {
 
     try {
       await apiRebuildSessionMemory(activeSessionUid);
-      await refreshSessionState(activeSessionUid);
+      await refreshAfterMemoryAction();
     } catch (error) {
       console.error("Error rebuilding session memory:", error);
+      setRequestError(
+        getRequestFailureMessage(
+          error,
+          "Could not rebuild session memory. Please retry.",
+        ),
+      );
     } finally {
       setSessionMemoryBusy(false);
     }
-  }, [activeSessionUid, refreshSessionState, sessionMemoryBusy]);
+  }, [activeSessionUid, refreshAfterMemoryAction, sessionMemoryBusy]);
 
   const handleAddPinnedFact = useCallback(async () => {
     const fact = trim(newPinnedFact);
@@ -1366,13 +1403,21 @@ const Gpt = () => {
     try {
       await apiPinSessionFact(activeSessionUid, fact);
       setNewPinnedFact("");
-      await refreshSessionState(activeSessionUid);
+      await refreshAfterMemoryAction();
     } catch (error) {
       console.error("Error pinning session fact:", error);
+      setRequestError(
+        getRequestFailureMessage(error, "Could not pin this session fact."),
+      );
     } finally {
       setSessionMemoryBusy(false);
     }
-  }, [activeSessionUid, newPinnedFact, refreshSessionState, sessionMemoryBusy]);
+  }, [
+    activeSessionUid,
+    newPinnedFact,
+    refreshAfterMemoryAction,
+    sessionMemoryBusy,
+  ]);
 
   const handleRemovePinnedFact = useCallback(
     async (fact: string) => {
@@ -1384,14 +1429,17 @@ const Gpt = () => {
 
       try {
         await apiUnpinSessionFact(activeSessionUid, fact);
-        await refreshSessionState(activeSessionUid);
+        await refreshAfterMemoryAction();
       } catch (error) {
         console.error("Error unpinning session fact:", error);
+        setRequestError(
+          getRequestFailureMessage(error, "Could not remove this pinned fact."),
+        );
       } finally {
         setSessionMemoryBusy(false);
       }
     },
-    [activeSessionUid, refreshSessionState, sessionMemoryBusy],
+    [activeSessionUid, refreshAfterMemoryAction, sessionMemoryBusy],
   );
 
   const handleToggleForgottenTurn = useCallback(
@@ -1404,14 +1452,20 @@ const Gpt = () => {
 
       try {
         await apiUpdateForgottenTurn(activeSessionUid, chat.uid, forgotten);
-        await refreshSessionState(activeSessionUid);
+        await refreshAfterMemoryAction();
       } catch (error) {
         console.error("Error updating forgotten turn state:", error);
+        setRequestError(
+          getRequestFailureMessage(
+            error,
+            "Could not update this turn's memory state.",
+          ),
+        );
       } finally {
         setSessionMemoryBusy(false);
       }
     },
-    [activeSessionUid, refreshSessionState, sessionMemoryBusy],
+    [activeSessionUid, refreshAfterMemoryAction, sessionMemoryBusy],
   );
 
   const handleChatActionMenuOpen = useCallback(
@@ -1486,16 +1540,15 @@ const Gpt = () => {
     }
 
     let cancelled = false;
+    setChatMemoryDiagnosticsLoading(true);
+    setChatMemoryDiagnosticsError("");
 
     const loadChatMemoryDiagnostics = async () => {
-      setChatMemoryDiagnosticsLoading(true);
-      setChatMemoryDiagnosticsError("");
-
       try {
         const diagnostics = await apiGetChatMemoryDiagnostics(
           activeSessionUid,
           chatMemorySettings,
-          trim(deferredDebugQuery),
+          trim(query),
         );
 
         if (!cancelled) {
@@ -1517,16 +1570,20 @@ const Gpt = () => {
       }
     };
 
-    loadChatMemoryDiagnostics();
+    const timeoutId = window.setTimeout(
+      () => void loadChatMemoryDiagnostics(),
+      CHAT_MEMORY_DIAGNOSTICS_DEBOUNCE_MS,
+    );
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timeoutId);
     };
   }, [
     showDebug,
     activeSessionUid,
     chatMemorySettings,
-    deferredDebugQuery,
+    query,
     chatMemoryRevision,
   ]);
 
@@ -1572,106 +1629,93 @@ const Gpt = () => {
     setSidebarOpen(!sidebarOpen);
   }, [sidebarOpen]);
 
-  /**
-   * LLM results
-   * @returns {JSX.Element}
-   * @component
-   */
-  const StreamingResultBox = () => {
-    // Show the scroll-to-<top|bottom> arrows if there are this many chats
-    const arrowChatThreshold = size(sessionChats) > 5;
-    const hasActiveHistory =
-      activeHistoryIndex >= 0 && has(history, [activeHistoryIndex]);
-    const activeSession = hasActiveHistory
-      ? history[activeHistoryIndex]
-      : undefined;
+  const arrowChatThreshold = size(sessionChats) > 5;
+  const lastHistoryChat = last(sessionChats);
+  const activeSessionKey = getSessionKey(activeSession?.uid);
+  const pendingChatUid =
+    pendingChatPreview?.sessionKey === activeSessionKey
+      ? pendingChatPreview.uid
+      : null;
+  const hasPendingChat = Boolean(sending && pendingChatUid);
+  const pendingReply = stream
+    ? streamContentString
+    : extractReplyContent(result);
+  const isDuplicate = Boolean(
+    query &&
+    lastHistoryChat &&
+    pendingChatUid &&
+    query === lastHistoryChat.query &&
+    pendingChatUid === lastHistoryChat.uid,
+  );
+  const chatToDisplay = [
+    ...sessionChats,
+    hasPendingChat && !isDuplicate
+      ? {
+          uid: pendingChatUid,
+          query,
+          reply: pendingReply,
+        }
+      : null,
+  ].filter(Boolean) as ChatRecord[];
 
-    useEffect(() => {
-      if (activeHistoryIndex < 0) {
-        return;
-      }
+  useEffect(() => {
+    if (activeHistoryIndex >= 0 && !has(history, [activeHistoryIndex])) {
+      setActiveHistoryIndex(history.length ? history.length - 1 : -1);
+    }
+  }, [history, activeHistoryIndex]);
 
-      if (!has(history, [activeHistoryIndex])) {
-        setActiveHistoryIndex(history.length ? history.length - 1 : -1);
-      }
-    }, [history, activeHistoryIndex]);
-
-    const lastHistoryChat = last(sessionChats);
-    const activeSessionKey = getSessionKey(activeSession?.uid);
-    const pendingChatUid =
-      pendingChatSessionKeyRef.current === activeSessionKey
-        ? pendingChatUidRef.current
-        : null;
-    const hasPendingChat = Boolean(sending && pendingChatUid);
-    const pendingReply = stream
-      ? streamContentString
-      : extractReplyContent(result);
-    const isDuplicate = Boolean(
-      query &&
-      lastHistoryChat &&
-      pendingChatUid &&
-      query === lastHistoryChat.query &&
-      pendingChatUid === lastHistoryChat.uid,
-    );
-
-    // Combine history and current query for display, filtering out the duplicate last message if needed
-    const chatToDisplay = [
-      ...(sessionChats || []),
-      hasPendingChat && !isDuplicate
-        ? {
-            uid: pendingChatUid,
-            query,
-            reply: pendingReply,
-          }
-        : null, // Last duplicate filtered out below
-    ].filter(Boolean) as ChatRecord[];
-    //console.log({ chatToDisplay });
-
-    const scrollToBottom = () => {
+  const scrollToBottom = useCallback(
+    () => {
       chatListRef.current?.scrollIntoView({
         behavior: "smooth",
         block: "end",
         inline: "nearest",
       });
-    };
+    },
+    [],
+  );
 
-    const scrollToTop = () => {
+  const scrollToTop = useCallback(
+    () => {
       chatListRef.current?.scrollIntoView({
         behavior: "smooth",
         block: "start",
       });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const listElement = chatListRef.current;
+
+    if (!listElement) {
+      return;
+    }
+
+    const handleScroll = () => {
+      const { scrollTop, scrollHeight, clientHeight } = listElement;
+      const threshold = 100;
+
+      setScrollToBottomVisible(
+        scrollTop + clientHeight < scrollHeight - threshold,
+      );
+      setScrollToTopVisible(scrollTop > threshold);
     };
 
-    // TODO: Auto-scroll to bottom kind-of works, but needs more attention
-    useEffect(() => {
-      const listElement = chatListRef.current;
+    const timeoutId = window.setTimeout(handleScroll, 1000);
+    listElement.addEventListener("scroll", handleScroll);
 
-      const handleScroll = () => {
-        if (listElement) {
-          // Check listElement after render
-          const { scrollTop, scrollHeight, clientHeight } = listElement;
-          const threshold = 100; // Adjust threshold if necessary
+    return () => {
+      window.clearTimeout(timeoutId);
+      listElement.removeEventListener("scroll", handleScroll);
+    };
+  }, [chatToDisplay.length]);
 
-          setScrollToBottomVisible(
-            scrollTop + clientHeight < scrollHeight - threshold,
-          );
-          setScrollToTopVisible(scrollTop > threshold);
-        }
-      };
-
-      if (listElement) {
-        // Use a timeout to ensure the List's content has rendered and scrollHeight is accurate
-        setTimeout(() => {
-          // Wrap in setTimeout
-          handleScroll(); // Check initial visibility AFTER render and layout
-        }, 1000);
-
-        listElement.addEventListener("scroll", handleScroll);
-
-        return () => listElement.removeEventListener("scroll", handleScroll);
-      }
-    }, [chatListRef?.current, chatToDisplay.length]);
-
+  /**
+   * LLM results
+   * @returns {JSX.Element}
+   */
+  const renderStreamingResultBox = () => {
     return (
       <>
         <Card>
@@ -1683,6 +1727,21 @@ const Gpt = () => {
                 position: "relative",
               }}
             >
+              {sessionHistorySyncError ? (
+                <ListItem key="_session-sync-error">
+                  <ListItemText
+                    primary="The reply was received, but its session could not be synced. Reload before sending another message."
+                    secondary={
+                      <Button
+                        size="small"
+                        onClick={() => window.location.reload()}
+                      >
+                        Reload
+                      </Button>
+                    }
+                  />
+                </ListItem>
+              ) : null}
               {chatToDisplay.length > 0 &&
               size(chatToDisplay.filter((v) => size(v.query) > 0)) > 0 ? (
                 chatToDisplay.map((chat, index) => (
@@ -1849,7 +1908,26 @@ const Gpt = () => {
               ) : (
                 <ListItem key="_default">
                   <ListItemText>
-                    Please ask me something, or else my matricies will rust! 😟
+                    {sessionChatsLoading ? (
+                      <CircularProgress size={24} />
+                    ) : sessionChatsError ? (
+                      <Stack spacing={1} sx={{ alignItems: "flex-start" }}>
+                        <span>
+                          This conversation could not be loaded. Select Retry
+                          to try again.
+                        </span>
+                        <Button
+                          size="small"
+                          onClick={() =>
+                            setSessionChatsRetryCount((count) => count + 1)
+                          }
+                        >
+                          Retry
+                        </Button>
+                      </Stack>
+                    ) : (
+                      "Please ask me something, or else my matricies will rust! 😟"
+                    )}
                   </ListItemText>
                 </ListItem>
               )}
@@ -2043,7 +2121,7 @@ const Gpt = () => {
    * @component
    * @returns {JSX.Element}
    */
-  const DebuggingResultDialog = () => {
+  const renderDebuggingResultDialog = () => {
     const debugResult = { result, streamContent };
 
     return showDebug ? (
@@ -2123,60 +2201,87 @@ const Gpt = () => {
     setStream(savedSettings.stream ?? true);
     setSidebarOpen(savedSettings.sidebarOpen ?? false);
     setChatMemorySettings(resolveChatMemorySettings(savedSettings.chatMemory));
+    void refreshModels();
 
     const initializePage = async () => {
-      const [availableModels, initialHistory] = await Promise.all([
-        apiListModels(),
-        loadHistory(),
-      ]);
-      const initialModel = savedSettings.model || availableModels[0] || "";
+      try {
+        const initialHistory = await loadHistory();
+        setHistory(initialHistory);
 
-      setModels(availableModels);
-      setSelectedModel(initialModel);
-      setHistory(initialHistory);
-
-      if (!initialHistory.length) {
-        setActiveHistoryIndex(-1);
-        setSessionChats([]);
-      } else {
-        const latestHistoryIndex = initialHistory.length - 1;
-        setActiveHistoryIndex(latestHistoryIndex);
-        const initialChats = await loadChatsForSession(
-          initialHistory[latestHistoryIndex].uid,
+        if (!initialHistory.length) {
+          setActiveHistoryIndex(-1);
+          setSessionChats([]);
+        } else {
+          setActiveHistoryIndex(initialHistory.length - 1);
+        }
+      } catch (error) {
+        console.error("Error initializing chat page:", error);
+        setRequestError(
+          getRequestFailureMessage(
+            error,
+            "Could not load chat history. Reload the page to retry.",
+          ),
         );
-        setSessionChats(initialChats);
+      } finally {
+        setLoading(false);
       }
-
-      setLoading(false);
     };
 
-    initializePage();
+    void initializePage();
   }, []);
 
   //  Update sessionChats whenever the activeHistoryIndex changes
   useEffect(() => {
-    const _loadSessionChats = async () => {
-      if (loading) {
-        return;
+    if (loading) {
+      return;
+    }
+
+    let cancelled = false;
+    setSessionChatsError(null);
+
+    if (!activeSessionUid) {
+      setSessionChatsLoading(false);
+      setSessionChats([]);
+      return;
+    }
+
+    setSessionChatsLoading(true);
+    setSessionChats([]);
+    const loadActiveSessionChats = async () => {
+      try {
+        const chats = await loadChatsForSession(activeSessionUid);
+        if (!cancelled) {
+          setSessionChats(chats);
+          setSessionChatsLoading(false);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          console.error(
+            `Error loading chats for session ${activeSessionUid}:`,
+            error,
+          );
+          setSessionChatsError("Unable to load this conversation.");
+          setSessionChatsLoading(false);
+          setRequestError(
+            getRequestFailureMessage(
+              error,
+              "Could not load chat history. Please retry.",
+            ),
+          );
+        }
       }
-
-      if (activeHistoryIndex < 0 || history.length === 0) {
-        setSessionChats([]);
-        return;
-      }
-
-      const currentSession = history[activeHistoryIndex];
-
-      if (!currentSession?.uid) {
-        setSessionChats([]);
-        return;
-      }
-
-      const chats = await loadChatsForSession(currentSession.uid);
-      setSessionChats(chats);
     };
-    _loadSessionChats();
-  }, [activeHistoryIndex, history, loading]);
+    void loadActiveSessionChats();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeSessionUid,
+    loadChatsForSession,
+    loading,
+    sessionChatsRetryCount,
+  ]);
 
   // Scroll to the bottom of the StreamingResultBox on updates
   useEffect(() => {
@@ -2198,6 +2303,9 @@ const Gpt = () => {
         {...{
           models,
           setModels,
+          modelsLoading,
+          modelServiceIssue,
+          onRetryModels: refreshModels,
           history,
           loading,
           sending,
@@ -2208,6 +2316,7 @@ const Gpt = () => {
           sidebarOpen,
           setUuids,
           setHistory,
+          setRequestError,
           selectedModel,
           temperature,
           stream,
@@ -2248,7 +2357,8 @@ const Gpt = () => {
             marginBottom: 0.5,
           }}
         >
-          <StreamingResultBox />
+          {/* eslint-disable-next-line react-hooks/refs -- The render helper only closes over refs read by its effects and event callbacks. */}
+          {renderStreamingResultBox()}
           <Box ref={streamingEndRef} />
         </Box>
         {/* QueryBox */}
@@ -2263,10 +2373,17 @@ const Gpt = () => {
           <QueryBox
             {...{
               models,
+              modelsLoading,
+              modelServiceIssue,
+              onRetryModels: refreshModels,
               selectedModel,
               stream,
               handleStreamChange,
-              loading,
+              loading:
+                loading ||
+                sessionChatsLoading ||
+                Boolean(sessionChatsError && activeSessionUid) ||
+                sessionHistorySyncError,
               sending,
               query,
               queryFieldRef,
@@ -2278,7 +2395,24 @@ const Gpt = () => {
         </Box>
       </Box>
 
-      <DebuggingResultDialog />
+      {renderDebuggingResultDialog()}
+      <Snackbar
+        autoHideDuration={8000}
+        onClose={(_event, reason) => {
+          if (reason !== "clickaway") {
+            setRequestError(null);
+          }
+        }}
+        open={Boolean(requestError)}
+      >
+        <Alert
+          onClose={() => setRequestError(null)}
+          severity="error"
+          variant="filled"
+        >
+          {requestError}
+        </Alert>
+      </Snackbar>
     </Box>
   );
 };

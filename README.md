@@ -27,7 +27,7 @@ Present in the repo but not currently part of the main live flow:
 
 ## Requirements
 
-- Node 22+ with Corepack enabled
+- Node 24.22.1 or newer 24.x with Corepack enabled (version pinned in `.nvmrc`; with nvm, run `nvm install && nvm use` from the repo root)
 - Ollama installed locally or available over HTTP
 - At least one Ollama model pulled locally
 - Optional: a Python virtual environment at `train_model/.venv` if you want to run the training server
