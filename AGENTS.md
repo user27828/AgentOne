@@ -33,7 +33,6 @@ AgentOne is a Yarn workspace monorepo for a local Ollama companion application.
 - Client: React 19, TypeScript, Vite 7, Material UI 7, React Router 7.
 - Server: Express 5, TypeScript, better-sqlite3.
 - Storage: local SQLite database at `.user-data/AgentOne.db`.
-- Optional service: FastAPI training server in `train_model/`.
 
 ### Live product surface
 
@@ -42,7 +41,7 @@ AgentOne is a Yarn workspace monorepo for a local Ollama companion application.
 
 ### Present in the repo but not currently active
 
-- `server/src/routes/fileman.ts` and `server/src/routes/finetune.ts` exist, but their routers are commented out in `server/src/server.ts`.
+- `server/src/routes/fileman.ts` exists, but its router is commented out in `server/src/server.ts`.
 - The related client project/file manager components also exist, but they are not part of the main live flow right now.
 - Treat these as in-progress code, not active product behavior, unless the user explicitly asks to wire them in.
 
@@ -50,7 +49,6 @@ AgentOne is a Yarn workspace monorepo for a local Ollama companion application.
 
 - `client/`: React app. `client/src/pages/gpt.tsx` is the main product surface. `client/src/pages/root.tsx` is still mostly starter/demo content.
 - `server/`: Express API and SQLite schema. `server/src/server.ts` is the active entry point. `server/src/sqlite.ts` creates the database tables on startup.
-- `train_model/`: optional FastAPI service used by `yarn train-server`.
 - `scripts/`: helper scripts. `scripts/killnode.sh` is intentionally broad and should not be run unless the user explicitly requests it.
 - Generated or runtime directories such as `client/dist/`, `server/dist/`, `.vite/`, and `.user-data/` are not primary source files.
 - Keep `graphify-out/.gitkeep` tracked so the directory persists; do not commit generated Graphify output.
@@ -62,7 +60,6 @@ This repo uses Yarn exclusively. Do not use npm.
 ### Root commands
 
 - `yarn dev`: starts client and server.
-- `yarn dev:train`: starts client, server, and the Python training API.
 - `yarn build`: builds both workspaces.
 - `yarn lint`: lints the repo.
 - `yarn start`: runs built server plus client preview.
@@ -81,7 +78,6 @@ This repo uses Yarn exclusively. Do not use npm.
 - The client builds API URLs from `VITE_API_HOST` and `VITE_API_PORT`.
 - The server reads `VITE_API_PORT` and `OLLAMA_API_URL` from the root `.env`.
 - Ollama must expose its HTTP API. The server proxies or forwards calls that depend on `/api/tags`, `/api/chat`, `/api/create`, `/api/delete`, and `/api/show`.
-- `yarn train-server` expects a local virtual environment at `train_model/.venv` and starts Uvicorn on port `8010`.
 
 ## Active Architecture
 
@@ -89,7 +85,7 @@ This repo uses Yarn exclusively. Do not use npm.
 - `client/src/main.tsx` uses `React.StrictMode`. Duplicate renders, effects, and development-only API calls are expected in dev. Do not try to suppress them unless there is a real side-effect bug.
 - The client mostly uses local React state, cookies, and localStorage. Do not assume there is a global app store.
 - The live server mounts `/session` and `/modelfile`, plus top-level `/chat` and `/list-models`.
-- `server/src/sqlite.ts` is the source of truth for the local schema: `sessions`, `chats`, `chats_fts`, `modelfiles`, `projects`, `files`, and `jobs`.
+- `server/src/sqlite.ts` is the source of truth for the local schema: `sessions`, `chats`, `chats_fts`, `modelfiles`, `projects`, and `files`.
 
 ## Frontend Conventions
 
@@ -108,7 +104,7 @@ This repo uses Yarn exclusively. Do not use npm.
 - Reuse the shared `db` instance from `server/src/sqlite.ts` instead of adding another database abstraction without a clear need.
 - The chat endpoint supports streaming and uses `X-Session-Uid` and `X-Chat-Uid` headers to keep the client aligned with stored chat history.
 - Modelfile operations proxy to Ollama and mirror metadata in SQLite. Keep both sides in sync when changing Modelfile behavior.
-- If you work on file/project or fine-tune code, first verify whether the related routes are mounted before treating any bug as user-facing.
+- If you work on file/project code, first verify whether the related routes are mounted before treating any bug as user-facing.
 
 ## TypeScript, Lint, and Style Notes
 
@@ -122,7 +118,6 @@ This repo uses Yarn exclusively. Do not use npm.
 - For client changes, run the narrowest useful validation first, usually `yarn workspace @agentone/client build` or `yarn lint`.
 - For server changes, run `yarn workspace @agentone/server build`. If routing or startup changes, verify that the server actually boots.
 - For cross-workspace changes, run `yarn build`.
-- If you touch the Python training service, keep the validation local to that work and do not assume it is part of the default workflow unless `yarn dev:train` is in use.
 
 ## Scope Discipline
 

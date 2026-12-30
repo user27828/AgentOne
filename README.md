@@ -12,8 +12,6 @@ Current capabilities:
 Present in the repo but not currently part of the main live flow:
 
 - File and project management code
-- Fine-tuning routes
-- Optional FastAPI training service in `train_model/`
 
 <small>(Click below for a video preview)</small><br/>
 <a href="https://www.youtube.com/watch?v=vVfMWTNXFLo" target="_blank" rel="noopener noreferrer"><img src="https://img.youtube.com/vi/vVfMWTNXFLo/0.jpg" alt="[Sample video]" /></a>
@@ -30,7 +28,6 @@ Present in the repo but not currently part of the main live flow:
 - Node 24.22.1 or newer 24.x with Corepack enabled (version pinned in `.nvmrc`; with nvm, run `nvm install && nvm use` from the repo root)
 - Ollama installed locally or available over HTTP
 - At least one Ollama model pulled locally
-- Optional: a Python virtual environment at `train_model/.venv` if you want to run the training server
 
 ## Quick Start
 
@@ -81,12 +78,10 @@ Note: the `/` route exists, but it is only a lightweight landing page. The main 
 ## Root Commands
 
 - `yarn dev` runs the server and client in development mode
-- `yarn dev:train` runs the server, client, and optional FastAPI training server
 - `yarn build` builds both workspaces into `server/dist/` and `client/dist/`
 - `yarn start` runs the built server and a Vite preview server for the built client
 - `yarn preview` is an alias for `yarn start`
 - `yarn lint` runs ESLint across the repo
-- `yarn train-server` starts only the optional FastAPI training server on port `8010`
 
 ## Workspace Commands
 
@@ -101,7 +96,6 @@ Note: the `/` route exists, but it is only a lightweight landing page. The main 
 
 - `client/` contains the React app. The main UI is `client/src/pages/gpt.tsx`.
 - `server/` contains the Express API and SQLite bootstrap code.
-- `train_model/` contains the optional FastAPI training service.
 - `.user-data/AgentOne.db` is created locally for session, chat, Modelfile, and related app data.
 
 ## Active Server Surface
@@ -120,7 +114,7 @@ The chat flow depends on Ollama endpoints such as `/api/tags`, `/api/chat`, `/ap
 - Use Yarn for this repo. Do not use npm.
 - `yarn start` expects that you already ran `yarn build`.
 - Chat memory is persisted per session and stored locally alongside chat history.
-- File manager and fine-tune code exists in the repository, but those routes are not currently mounted in the active server.
+- File manager code exists in the repository, but its routes are not currently mounted in the active server.
 
 ## Known Issues
 

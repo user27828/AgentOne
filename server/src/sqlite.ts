@@ -19,7 +19,6 @@ db.prepare(
       temperature FLOAT DEFAULT 0.7, createdAt DATETIME, updatedAt DATETIME, 
       modelFileId TEXT, templateId TEXT, isArchive INTEGER DEFAULT 0, jsonMeta TEXT)`,
 ).run();
-
 // -Chat history - chats
 db.prepare(
   `CREATE TABLE IF NOT EXISTS chats 
@@ -78,11 +77,4 @@ db.prepare(
   `CREATE TABLE IF NOT EXISTS files 
   (id TEXT PRIMARY KEY, projectId TEXT, name TEXT, description TEXT, originalName TEXT, 
     path TEXT, type TEXT, models TEXT, ext TEXT, size BIGINT,createdAt DATETIME)`,
-).run();
-
-// -Jobs:
-db.prepare(
-  `CREATE TABLE IF NOT EXISTS jobs 
-    (id TEXT PRIMARY KEY, projectId TEXT, model TEXT, createdAt DATETIME, 
-    lastUpdateAt DATETIME, finishedAt DATETIME, status TEXT, percentage NUMERIC)`,
 ).run();

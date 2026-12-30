@@ -11,7 +11,7 @@ export const serverUrl = `${import.meta.env.VITE_API_HOST}:${import.meta.env.VIT
 /**
  * @component
  */
-const ProjectFileManager = ({ models }: { models: string[] }) => {
+const ProjectFileManager = () => {
   const [open, setOpen] = useState(false);
   const [selectedProject, setSelectedProject] = useState<any>(null);
 
@@ -32,10 +32,7 @@ const ProjectFileManager = ({ models }: { models: string[] }) => {
       <Dialog open={open} onClose={handleClose} fullWidth maxWidth="xl">
         <Stack spacing={2} sx={{ padding: 2 }}>
           <Box>
-            <ProjectManager
-              models={models}
-              onSelectProject={handleProjectSelect}
-            />
+            <ProjectManager onSelectProject={handleProjectSelect} />
             <Divider />
           </Box>
           <Box>

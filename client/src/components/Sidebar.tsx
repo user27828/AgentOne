@@ -557,7 +557,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         {/* Add future settings/features here (not part of the history list area) */}
         {sidebarOpen ? (
           <>
-            {/* <ProjectFileManager models={models} /> */}
+            {/* <ProjectFileManager /> */}
             <Tooltip title="General settings">
               <IconButton onClick={handleSettingsClick}>
                 <SettingsIcon />

@@ -12,7 +12,19 @@ export default defineConfig({
   server: {},
   build: {
     sourcemap: true,
-    rollupOptions: {
+    rolldownOptions: {
+      onLog(level, log, defaultHandler) {
+        if (
+          level === "warn" &&
+          log.code === "MODULE_LEVEL_DIRECTIVE" &&
+          log.message.includes('directive ""') &&
+          log.message.includes("mdast-util-to-hast/")
+        ) {
+          return;
+        }
+
+        defaultHandler(level, log);
+      },
       output: {
         sourcemapExcludeSources: true, // Exclude sourcemap dependencies
       },

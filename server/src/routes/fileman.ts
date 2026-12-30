@@ -1,6 +1,5 @@
 /**
- * <HTTP METHOD> /finetune/*
- * Fine tuning for Ollama models
+ * Project and file management routes
  */
 import { Router, Request, Response } from "express";
 import fs from "fs-extra";

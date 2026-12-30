@@ -6,27 +6,21 @@ import { get, size, toInteger } from "lodash";
 import {
   Alert,
   Button,
-  Box,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
   Divider,
-  FormControl,
   FormControlLabel,
   Grid,
   IconButton,
-  InputLabel,
   List,
   ListItem,
   ListItemButton,
   ListItemIcon,
   ListItemText,
-  MenuItem,
   Radio,
   RadioGroup,
-  Select,
-  SelectChangeEvent,
   TextField,
   Tooltip,
   Typography,
@@ -34,15 +28,10 @@ import {
 import {
   Edit as EditIcon,
   Delete as DeleteIcon,
-  ModelTraining as TrainModelIcon,
-  RemoveRoad as TrainCancelIcon,
   LocalFireDepartment as DestroyIcon,
 } from "@mui/icons-material";
 import { serverUrl } from "./ProjectFileManager";
 import { fetchJson } from "../utils/http";
-
-// TODO: lower when developing this feature or in prod
-const jobStatusRefresh = 100000; // Refresh job status every x ms
 
 /**
  * Project Manager
@@ -51,10 +40,8 @@ const jobStatusRefresh = 100000; // Refresh job status every x ms
  * @component
  */
 const ProjectManager = ({
-  models,
   onSelectProject,
 }: {
-  models: string[];
   onSelectProject: (project: Record<string, any> | null) => void;
 }) => {
   const [projects, setProjects] = useState<Record<string, any>[]>([]);
@@ -69,14 +56,6 @@ const ProjectManager = ({
     any
   > | null>(null);
   const [openConfirmDeleteDialog, setOpenConfirmDeleteDialog] = useState(false);
-  const [openConfirmTrainDialog, setOpenConfirmTrainDialog] = useState(false);
-  const [trainingModel, setTrainingModel] = useState<string | null>(null); // to hold selected model for training
-  const [projectToTrain, setProjectToTrain] = useState<Record<
-    string,
-    any
-  > | null>(null);
-
-  const [trainingStatus, setTrainingStatus] = useState<Record<string, any>>({});
 
   const fetchProjects = async () => {
     try {
@@ -197,78 +176,6 @@ const ProjectManager = ({
     }
   };
 
-  const handleTrainModel = (project: Record<string, any>) => {
-    setProjectToTrain(project);
-    setTrainingModel(models[0] || null);
-    setOpenConfirmTrainDialog(true);
-  };
-
-  const handleCloseConfirmTrainDialog = () => {
-    setOpenConfirmTrainDialog(false);
-    setProjectToTrain(null);
-    setTrainingModel(null);
-  };
-
-  const handleConfirmTrain = async () => {
-    if (!projectToTrain || !trainingModel) {
-      console.error("Project or Model not selected for training.");
-      handleCloseConfirmTrainDialog();
-      return;
-    }
-
-    try {
-      await fetchJson(`${serverUrl}/finetune/${projectToTrain.id}/initiate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: trainingModel,
-        }),
-      });
-
-      // TODO: <handle success, show progress indicator>
-      handleCloseConfirmTrainDialog(); // Close dialog after successful initiation.
-    } catch (error) {
-      console.error("Error initiating training:", error);
-      // handle error in the UI
-    }
-  };
-
-  const handleModelSelection = (e: SelectChangeEvent<string>) => {
-    setTrainingModel(e.target.value);
-  };
-
-  const handleStopTraining = async (projectId: string) => {
-    try {
-      await fetchJson(`${serverUrl}/finetune/${projectId}/stop`, {
-        method: "POST",
-      });
-    } catch (error) {
-      console.error("Error stopping training:", error);
-    }
-  };
-
-  // Poll status webservice for jobs
-  useEffect(() => {
-    const intervalId = setInterval(async () => {
-      try {
-        const projectIdsString = projects.map((p: any) => p.id).join(","); // ID list
-        const response = await fetchJson<any[]>(
-          `${serverUrl}/finetune/status/${projectIdsString}`,
-        );
-        const newStatus: any = {};
-        response.forEach((status: any) => {
-          newStatus[status.projectId] = status;
-        });
-
-        setTrainingStatus(newStatus);
-      } catch (error) {
-        console.error("Error fetching training statuses:", error);
-      }
-    }, jobStatusRefresh);
-
-    return () => clearInterval(intervalId);
-  }, [projects]);
-
   return (
     <>
       <Typography variant="h6">Projects (Total: {size(projects)})</Typography>
@@ -289,128 +196,74 @@ const ProjectManager = ({
 
         <Grid container size={10}>
           <List dense sx={{ width: "100%" }}>
-            {size(projects) > 0 ? (
-              projects.map((project: any) => {
-                const startJobEnabled =
-                  get(trainingStatus, [project.id, "status"]) !== "finetune" ||
-                  true;
-                const stopJobEnabled =
-                  get(trainingStatus, [project.id, "status"]) === "finetune" ||
-                  false;
-                return (
-                  <React.Fragment key={`projects-${project.id}`}>
-                    <ListItemButton
-                      key={project.id}
-                      onClick={() => onSelectProject(project)}
-                    >
-                      <Grid
-                        container
-                        size={12}
-                        direction="row"
-                        sx={{
-                          alignItems: "center",
-                          justifyContent: "space-between",
+            {projects.map((project: any) => (
+              <React.Fragment key={`projects-${project.id}`}>
+                <ListItemButton onClick={() => onSelectProject(project)}>
+                  <Grid
+                    container
+                    size={12}
+                    direction="row"
+                    sx={{
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                    }}
+                  >
+                    <Grid>
+                      <RadioGroup
+                        value={selectedProject?.id || null}
+                        onChange={(e) => {
+                          const newSelectedProject = projects.find(
+                            (p: any) => p.id === e.target.value,
+                          );
+                          onSelectProject(newSelectedProject || null); // selected project state in parent
+                          setSelectedProject(newSelectedProject || null); // keep selected state consistent
                         }}
                       >
-                        <Grid>
-                          <RadioGroup
-                            value={selectedProject?.id || null}
-                            onChange={(e) => {
-                              const newSelectedProject = projects.find(
-                                (p: any) => p.id === e.target.value,
-                              );
-                              onSelectProject(newSelectedProject || null); // selected project state in parent
-                              setSelectedProject(newSelectedProject || null); // keep selected state consistent
-                            }}
-                          >
-                            <FormControlLabel
-                              value={project.id}
-                              control={<Radio />}
-                              label={
-                                <ListItemText
-                                  primary={project.name}
-                                  secondary={project.description}
-                                />
-                              }
+                        <FormControlLabel
+                          value={project.id}
+                          control={<Radio />}
+                          label={
+                            <ListItemText
+                              primary={project.name}
+                              secondary={project.description}
                             />
-                          </RadioGroup>
-                        </Grid>
-                        <Grid>
-                          <Tooltip title="Edit Project Metadata">
-                            <IconButton
-                              size="small"
-                              edge="end"
-                              aria-label="edit"
-                              onClick={(e) => {
-                                e.stopPropagation(); // Prevent click from selecting the project
-                                handleEditProject(project);
-                              }}
-                            >
-                              <EditIcon color="primary" />
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip title="Delete this project">
-                            <IconButton
-                              size="small"
-                              edge="end"
-                              aria-label="delete"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteProject(project);
-                              }}
-                            >
-                              <DeleteIcon color="error" />
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip title="Initiate Fine-tuning">
-                            <IconButton
-                              size="small"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleTrainModel(project);
-                              }}
-                              disabled={!startJobEnabled}
-                            >
-                              <TrainModelIcon
-                                color="primary"
-                                sx={{
-                                  opacity: startJobEnabled ? 1 : 0.4,
-                                }}
-                              />
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip
-                            title={`Cancel fine-tuning process - ${stopJobEnabled ? "enabled" : "disabled (not running)"}`}
-                          >
-                            <IconButton
-                              size="small"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleStopTraining(project.id);
-                              }}
-                              disabled={stopJobEnabled}
-                            >
-                              <TrainCancelIcon
-                                color="warning"
-                                sx={{
-                                  opacity: stopJobEnabled ? 1 : 0.4,
-                                  cursor: stopJobEnabled
-                                    ? "pointer"
-                                    : "default",
-                                }}
-                              />
-                            </IconButton>
-                          </Tooltip>
-                        </Grid>
-                      </Grid>
-                    </ListItemButton>
-                    <Divider />
-                  </React.Fragment>
-                );
-              })
-            ) : (
-              <React.Fragment />
-            )}
+                          }
+                        />
+                      </RadioGroup>
+                    </Grid>
+                    <Grid>
+                      <Tooltip title="Edit Project Metadata">
+                        <IconButton
+                          size="small"
+                          edge="end"
+                          aria-label="edit"
+                          onClick={(e) => {
+                            e.stopPropagation(); // Prevent click from selecting the project
+                            handleEditProject(project);
+                          }}
+                        >
+                          <EditIcon color="primary" />
+                        </IconButton>
+                      </Tooltip>
+                      <Tooltip title="Delete this project">
+                        <IconButton
+                          size="small"
+                          edge="end"
+                          aria-label="delete"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteProject(project);
+                          }}
+                        >
+                          <DeleteIcon color="error" />
+                        </IconButton>
+                      </Tooltip>
+                    </Grid>
+                  </Grid>
+                </ListItemButton>
+                <Divider />
+              </React.Fragment>
+            ))}
           </List>
         </Grid>
       </Grid>
@@ -519,57 +372,6 @@ const ProjectManager = ({
             autoFocus
           >
             Delete
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Confirmation Dialog for Training */}
-      <Dialog
-        open={openConfirmTrainDialog}
-        onClose={handleCloseConfirmTrainDialog}
-      >
-        <DialogTitle>Confirm Model Training</DialogTitle>
-        <DialogContent>
-          {projectToTrain && (
-            <Box>
-              <Typography variant="body1" gutterBottom>
-                Train a model using data from project "
-                <strong>{projectToTrain.name}</strong>"?
-              </Typography>
-
-              {/* Added Select Input to choose Model */}
-              <FormControl fullWidth sx={{ mt: 2 }}>
-                <InputLabel id="training-model-select-label">
-                  Select Model
-                </InputLabel>
-                <Select
-                  labelId="training-model-select-label"
-                  id="training-model-select"
-                  value={trainingModel || ""} // Set initial value based on state
-                  label="Select Model"
-                  onChange={handleModelSelection}
-                >
-                  {models.map((model) => (
-                    <MenuItem key={model} value={model}>
-                      {model}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </Box>
-          )}
-        </DialogContent>
-        <DialogActions>
-          <Button variant="outlined" onClick={handleCloseConfirmTrainDialog}>
-            Cancel
-          </Button>
-          <Button
-            variant="outlined"
-            onClick={handleConfirmTrain}
-            color="primary"
-            disabled={!trainingModel}
-          >
-            Train Model
           </Button>
         </DialogActions>
       </Dialog>

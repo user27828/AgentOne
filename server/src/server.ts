@@ -7,7 +7,6 @@ import dotenv from "dotenv";
 import { get, has, last } from "lodash";
 import slugid from "slugid";
 import cors from "cors";
-//import FineTune from "./routes/finetune";
 //import FileMan from "./routes/fileman";
 import ChatSessions from "./routes/chat-session";
 import Modelfile from "./routes/modelfile";
@@ -19,12 +18,6 @@ const PORT = process.env.VITE_API_PORT || 3001; // Express server port
 export const uploadPath = "uploads/";
 export const docrootPath = path.join(__dirname, "..", "..");
 export const projectsPath = path.join(docrootPath, ".projects");
-export const ollamaModelDir = "/root/.ollama/models"; // Docker
-export const ollamaManifestDir = `${ollamaModelDir}/manifests/registry.ollama.ai/library/`; // Docker
-export const ollamaBlobDir = `${ollamaModelDir}/blobs`; // Docker
-export const ollamaContainerName = "ollama";
-export const ollamaModelPathTmpl = `${ollamaBlobDir}/%MODEL%`; // Docker
-export const ollamaFtDestinationTmpl = `${ollamaModelDir}/%MODEL%-finetuned`;
 
 const app = express();
 app.use(
@@ -35,7 +28,6 @@ app.use(
 app.use(express.json({ inflate: true, type: "application/json" }));
 
 //app.use("/fileman", FileMan);
-//app.use("/finetune", FineTune);
 app.use("/session", ChatSessions);
 app.use("/modelfile", Modelfile);
 
